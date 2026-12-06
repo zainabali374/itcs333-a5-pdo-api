@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 header('Content-Type: application/json; charset=utf-8');
 
-// ---------- helpers ----------
 function respond(int $status, $data): void
 {
     http_response_code($status);
@@ -27,13 +26,11 @@ function find_product(PDO $pdo, int $id): ?array
     return $row ? normalize($row) : null;
 }
 
-/** Returns [cleanedValues, errors]. $current = existing row for PUT (partial merge). */
 function validate(array $in, ?array $current = null): array
 {
     $errors = [];
     $out = [];
 
-    // name
     $name = array_key_exists('name', $in) ? $in['name'] : ($current['name'] ?? null);
     if (!is_string($name) || trim($name) === '') {
         $errors['name'] = 'required, 1-100 characters';
@@ -43,7 +40,6 @@ function validate(array $in, ?array $current = null): array
         $out['name'] = trim($name);
     }
 
-    // price
     $price = array_key_exists('price', $in) ? $in['price'] : ($current['price'] ?? null);
     if ($price === null || is_bool($price) || !is_numeric($price)
         || !is_finite((float)$price) || (float)$price < 0) {
@@ -52,7 +48,6 @@ function validate(array $in, ?array $current = null): array
         $out['price'] = (float)$price;
     }
 
-    // stock (optional, default 0)
     if (array_key_exists('stock', $in)) {
         $stock = $in['stock'];
     } else {
@@ -80,7 +75,6 @@ function read_json_body(): array
     return $data;
 }
 
-// ---------- bootstrap ----------
 require_once __DIR__ . '/../../src/db.php';
 
 try {
@@ -91,7 +85,6 @@ try {
 }
 $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-// ---------- routing ----------
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $hasId = isset($_GET['id']);
 $id = null;
