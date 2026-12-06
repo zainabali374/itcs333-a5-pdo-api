@@ -3,230 +3,192 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../../src/db.php';
 
-header('Content-Type: application/json; charset=utf-8');
+header('Content-Type: application/json');
 
-function respond(int $status, $data): void
+$pdo = db();
+
+function respond(int $status, array $data): void
 {
     http_response_code($status);
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    echo json_encode($data);
     exit;
 }
 
-function not_found(): void
+function getRequestBody(): array
 {
-    respond(404, ['error' => 'not found']);
+    $input = json_decode(file_get_contents('php://input'), true);
+    return is_array($input) ? $input : [];
 }
 
-function validation_error(array $fields): void
+function validateProduct(array $data): array
 {
-    respond(422, ['error' => 'validation', 'fields' => $fields]);
-}
-
-/** Get the PDO instance from src/db.php (tries common names). */
-function get_connection(): PDO
-{
-    foreach (['db', 'get_db', 'getDb', 'get_pdo', 'getPDO', 'pdo', 'db_connect', 'connect'] as $fn) {
-        if (function_exists($fn)) {
-            $c = $fn();
-            if ($c instanceof PDO) {
-                return $c;
-            }
-        }
-    }
-    foreach (['pdo', 'db', 'conn'] as $var) {
-        if (isset($GLOBALS[$var]) && $GLOBALS[$var] instanceof PDO) {
-            return $GLOBALS[$var];
-        }
-    }
-    throw new RuntimeException('No PDO connection available from src/db.php');
-}
-
-function normalize(array $row): array
-{
-    $row['id'] = (int) $row['id'];
-    $row['price'] = (float) $row['price'];
-    $row['stock'] = (int) $row['stock'];
-    return $row;
-}
-
-/** null = no id given; 0 = invalid id (treated as not found). */
-function parse_id(): ?int
-{
-    if (!isset($_GET['id'])) {
-        return null;
-    }
-    $raw = $_GET['id'];
-    if (!is_string($raw) || !preg_match('/^[0-9]{1,18}$/', $raw)) {
-        return 0;
-    }
-    return (int) $raw;
-}
-
-function read_json_body(): array
-{
-    $raw = file_get_contents('php://input');
-    if ($raw === false || trim($raw) === '') {
-        validation_error(['body' => 'JSON body required']);
-    }
-    $data = json_decode($raw, true);
-    if (!is_array($data) || $data === [] || array_is_list($data)) {
-        validation_error(['body' => 'invalid JSON object']);
-    }
-    return $data;
-}
-
-/** $requireAll = true for POST (name & price required). */
-function validate(array $in, bool $requireAll): array
-{
-    $clean = [];
     $errors = [];
 
-    if (array_key_exists('name', $in)) {
-        $name = $in['name'];
-        if (!is_string($name) || trim($name) === '') {
-            $errors['name'] = 'name is required (1-100 characters)';
-        } elseif (mb_strlen(trim($name)) > 100) {
-            $errors['name'] = 'name must be at most 100 characters';
-        } else {
-            $clean['name'] = trim($name);
-        }
-    } elseif ($requireAll) {
-        $errors['name'] = 'name is required';
+    // name
+    if (!isset($data['name']) || trim($data['name']) === '') {
+        $errors['name'] = 'required';
+    } elseif (strlen(trim($data['name'])) > 100) {
+        $errors['name'] = 'must be 1-100 chars';
     }
 
-    if (array_key_exists('price', $in)) {
-        $price = $in['price'];
-        if (is_string($price) && preg_match('/^\s*[0-9]+(\.[0-9]+)?\s*$/', $price)) {
-            $price = (float) $price;
-        }
-        if (!(is_int($price) || is_float($price)) || !is_finite((float) $price)) {
-            $errors['price'] = 'price must be a number';
-        } elseif ($price < 0) {
-            $errors['price'] = 'price must be >= 0';
-        } else {
-            $clean['price'] = (float) $price;
-        }
-    } elseif ($requireAll) {
-        $errors['price'] = 'price is required';
+    // price
+    if (!isset($data['price']) || !is_numeric($data['price'])) {
+        $errors['price'] = 'required';
+    } elseif ((float)$data['price'] < 0) {
+        $errors['price'] = 'must be >= 0';
     }
 
-    if (array_key_exists('stock', $in)) {
-        $stock = $in['stock'];
-        if (is_string($stock) && preg_match('/^[0-9]{1,15}$/', $stock)) {
-            $stock = (int) $stock;
-        } elseif (is_float($stock) && floor($stock) === $stock && abs($stock) < 1e15) {
-            $stock = (int) $stock;
-        }
-        if (!is_int($stock)) {
-            $errors['stock'] = 'stock must be an integer';
-        } elseif ($stock < 0) {
-            $errors['stock'] = 'stock must be >= 0';
-        } else {
-            $clean['stock'] = $stock;
-        }
-    } elseif ($requireAll) {
-        $clean['stock'] = 0;
+    // stock
+    if (!isset($data['stock'])) {
+        $data['stock'] = 0;
     }
 
-    return [$clean, $errors];
+    if (filter_var($data['stock'], FILTER_VALIDATE_INT) === false && $data['stock'] != 0) {
+        $errors['stock'] = 'must be integer';
+    } elseif ((int)$data['stock'] < 0) {
+        $errors['stock'] = 'must be >= 0';
+    }
+
+    return [$errors, $data];
 }
 
-function find_product(PDO $pdo, int $id): ?array
-{
-    $stmt = $pdo->prepare('SELECT id, name, price, stock FROM products WHERE id = :id');
-    $stmt->execute([':id' => $id]);
-    $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    return $row ? normalize($row) : null;
-}
+$method = $_SERVER['REQUEST_METHOD'];
 
-try {
-    $pdo = get_connection();
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+switch ($method) {
 
-    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-    $id = parse_id();
+    case 'GET':
 
-    switch ($method) {
-        case 'GET':
-            if ($id === null) {
-                $rows = $pdo->query('SELECT id, name, price, stock FROM products ORDER BY id')
-                            ->fetchAll(PDO::FETCH_ASSOC);
-                respond(200, array_map('normalize', $rows));
+        if (isset($_GET['id'])) {
+
+            $stmt = $pdo->prepare(
+                'SELECT * FROM products WHERE id = ?'
+            );
+            $stmt->execute([$_GET['id']]);
+
+            $product = $stmt->fetch();
+
+            if (!$product) {
+                respond(404, ['error' => 'not found']);
             }
-            $product = $id > 0 ? find_product($pdo, $id) : null;
-            if ($product === null) {
-                not_found();
-            }
+
             respond(200, $product);
-            break;
+        }
 
-        case 'POST':
-            $body = read_json_body();
-            [$clean, $errors] = validate($body, true);
-            if ($errors) {
-                validation_error($errors);
-            }
-            $stmt = $pdo->prepare(
-                'INSERT INTO products (name, price, stock) VALUES (:name, :price, :stock)'
-            );
-            $stmt->execute([
-                ':name'  => $clean['name'],
-                ':price' => $clean['price'],
-                ':stock' => $clean['stock'],
+        $stmt = $pdo->query(
+            'SELECT * FROM products ORDER BY id'
+        );
+
+        respond(200, $stmt->fetchAll());
+
+    case 'POST':
+
+        $data = getRequestBody();
+
+        [$errors, $data] = validateProduct($data);
+
+        if (!empty($errors)) {
+            respond(422, [
+                'error' => 'validation',
+                'fields' => $errors
             ]);
-            $newId = (int) $pdo->lastInsertId();
-            $product = find_product($pdo, $newId)
-                ?? ['id' => $newId, 'name' => $clean['name'], 'price' => $clean['price'], 'stock' => $clean['stock']];
-            respond(201, $product);
-            break;
+        }
 
-        case 'PUT':
-            if ($id === null || $id <= 0) {
-                not_found();
-            }
-            $existing = find_product($pdo, $id);
-            if ($existing === null) {
-                not_found();
-            }
-            $body = read_json_body();
-            [$clean, $errors] = validate($body, false);
-            if ($errors) {
-                validation_error($errors);
-            }
-            if (!$clean) {
-                validation_error(['body' => 'no valid fields supplied']);
-            }
-            $merged = array_merge($existing, $clean);
-            $stmt = $pdo->prepare(
-                'UPDATE products SET name = :name, price = :price, stock = :stock WHERE id = :id'
-            );
-            $stmt->execute([
-                ':name'  => $merged['name'],
-                ':price' => $merged['price'],
-                ':stock' => $merged['stock'],
-                ':id'    => $id,
+        $stmt = $pdo->prepare(
+            'INSERT INTO products (name, price, stock)
+             VALUES (?, ?, ?)'
+        );
+
+        $stmt->execute([
+            trim($data['name']),
+            $data['price'],
+            $data['stock']
+        ]);
+
+        $id = (int)$pdo->lastInsertId();
+
+        respond(201, [
+            'id' => $id,
+            'name' => trim($data['name']),
+            'price' => (float)$data['price'],
+            'stock' => (int)$data['stock']
+        ]);
+
+    case 'PUT':
+
+        if (!isset($_GET['id'])) {
+            respond(404, ['error' => 'not found']);
+        }
+
+        $id = (int)$_GET['id'];
+
+        $check = $pdo->prepare(
+            'SELECT * FROM products WHERE id = ?'
+        );
+        $check->execute([$id]);
+
+        if (!$check->fetch()) {
+            respond(404, ['error' => 'not found']);
+        }
+
+        $data = getRequestBody();
+
+        [$errors, $data] = validateProduct($data);
+
+        if (!empty($errors)) {
+            respond(422, [
+                'error' => 'validation',
+                'fields' => $errors
             ]);
-            respond(200, find_product($pdo, $id) ?? $merged);
-            break;
+        }
 
-        case 'DELETE':
-            if ($id === null || $id <= 0) {
-                not_found();
-            }
-            $stmt = $pdo->prepare('DELETE FROM products WHERE id = :id');
-            $stmt->execute([':id' => $id]);
-            if ($stmt->rowCount() === 0) {
-                not_found();
-            }
-            respond(200, ['deleted' => true]);
-            break;
+        $stmt = $pdo->prepare(
+            'UPDATE products
+             SET name = ?, price = ?, stock = ?
+             WHERE id = ?'
+        );
 
-        default:
-            header('Allow: GET, POST, PUT, DELETE');
-            respond(405, ['error' => 'method not allowed']);
-    }
-} catch (Throwable $e) {
-    error_log('products.php: ' . $e->getMessage());
-    respond(500, ['error' => 'server error']);
+        $stmt->execute([
+            trim($data['name']),
+            $data['price'],
+            $data['stock'],
+            $id
+        ]);
+
+        $stmt = $pdo->prepare(
+            'SELECT * FROM products WHERE id = ?'
+        );
+
+        $stmt->execute([$id]);
+
+        respond(200, $stmt->fetch());
+
+    case 'DELETE':
+
+        if (!isset($_GET['id'])) {
+            respond(404, ['error' => 'not found']);
+        }
+
+        $id = (int)$_GET['id'];
+
+        $stmt = $pdo->prepare(
+            'SELECT id FROM products WHERE id = ?'
+        );
+
+        $stmt->execute([$id]);
+
+        if (!$stmt->fetch()) {
+            respond(404, ['error' => 'not found']);
+        }
+
+        $stmt = $pdo->prepare(
+            'DELETE FROM products WHERE id = ?'
+        );
+
+        $stmt->execute([$id]);
+
+        respond(200, ['deleted' => true]);
+
+    default:
+
+        respond(405, ['error' => 'method not allowed']);
 }
