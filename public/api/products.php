@@ -9,7 +9,7 @@ function respond(int $status, $data): void
     http_response_code($status);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
     exit;
-}
+} 
 
 function normalize(array $row): array
 {
